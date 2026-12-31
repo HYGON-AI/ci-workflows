@@ -62,6 +62,7 @@ jobs:
       image_id: ${{ needs.publish-image.outputs.image_id }}
       hardware: all
       models_file: .github/ci/chef-models.json
+      models_ref: ${{ github.event.pull_request.base.sha }}
     secrets:
       CHEF_DISPATCH_TOKEN: ${{ secrets.CHEF_DISPATCH_TOKEN }}
 ```
@@ -80,9 +81,12 @@ jobs:
 | `image_id` | 是 | - | `docker image inspect --format '{{.Id}}'` 得到的 `sha256:...` |
 | `hardware` | 否 | `all` | 传给 Chef 的硬件范围：`BW1000`、`BW1100` 或 `all` |
 | `models_file` | 否 | 空 | 调用方仓库中的模型配置 JSON 路径，相对于仓库根目录 |
+| `models_ref` | 否 | 空 | 读取 `models_file` 的完整 40 位 commit SHA；为空时优先用 PR 的 `base.sha`，否则用 `github.sha` |
 | `models` | 否 | 空 | 直接传入的模型配置 JSON 数组字符串；`models_file` 非空时优先使用文件 |
 
-`models_file` 从调用方的目标分支提交（`github.sha`）检出，不读取 PR head。
+`models_file` 默认从调用方 PR 的 `github.event.pull_request.base.sha` 检出（非 PR
+事件回退到 `github.sha`），也可通过 `models_ref` 显式指定受信的完整 commit SHA；
+不会读取 PR head 或 PR merge commit。
 配置文件应为 JSON 数组，每项包含 `model`、`quantization`，可选 `hardware`、
 `cookbook_id`。参考 `flash-attention-das` 的 `.github/ci/chef-models.json`。
 

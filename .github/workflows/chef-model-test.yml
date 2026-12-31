@@ -40,6 +40,11 @@ on:
         required: false
         default: ''
         type: string
+      models_ref:
+        description: Full commit SHA of the trusted base commit used to read models_file
+        required: false
+        default: ''
+        type: string
       models:
         description: Optional inline JSON array of models (used when models_file is empty)
         required: false
@@ -93,6 +98,11 @@ on:
         required: false
         type: string
         default: .github/ci/chef-models.json
+      models_ref:
+        description: Full commit SHA of the trusted base commit used to read models_file (defaults to PR base SHA or github.sha)
+        required: false
+        type: string
+        default: ''
       models:
         description: Optional inline JSON array of models (used when models_file is empty)
         required: false
@@ -111,11 +121,27 @@ jobs:
       run_id: ${{ steps.dispatch.outputs.run_id }}
       run_url: ${{ steps.dispatch.outputs.run_url }}
     steps:
+      - name: Resolve trusted model configuration ref
+        id: models-ref
+        shell: bash
+        env:
+          MODELS_REF: ${{ inputs.models_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ref="${MODELS_REF:-${PR_BASE_SHA:-${WORKFLOW_SHA}}}"
+          if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::models_ref must be a full 40-character commit SHA" >&2
+            exit 2
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+
       - name: Check out caller model configuration
         if: ${{ inputs.models_file != '' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.models-ref.outputs.ref }}
           persist-credentials: false
 
       - name: Check out ci-workflows tooling
