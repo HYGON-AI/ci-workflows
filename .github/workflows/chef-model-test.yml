@@ -196,3 +196,31 @@ jobs:
             --field "source_sha=${SOURCE_SHA}" \
             --field "hardware=${HARDWARE}" \
             --field "models=${models}"
+
+      - name: Download Chef model test report
+        if: ${{ !cancelled() && steps.dispatch.outputs.run_id != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CHEF_DISPATCH_TOKEN }}
+          CHEF_RUN_ID: ${{ steps.dispatch.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?}" "${CHEF_RUN_ID:?}"
+          chef_repo=HYGON-AI/inference-chef-das
+          artifact_name="$(gh api "repos/${chef_repo}/actions/runs/${CHEF_RUN_ID}/artifacts" \
+            --jq '[.artifacts[] | select(.name | startswith("external-model-report-"))] | max_by(.created_at) | .name')"
+          if [[ -z "${artifact_name}" || "${artifact_name}" == "null" ]]; then
+            echo "::error::No external-model-report artifact found for Chef run ${CHEF_RUN_ID}" >&2
+            exit 1
+          fi
+          rm -rf chef-report
+          gh run download "${CHEF_RUN_ID}" -R "${chef_repo}" --name "${artifact_name}" -D chef-report
+
+      - name: Upload Chef model test report
+        if: ${{ !cancelled() && steps.dispatch.outputs.run_id != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chef-model-report-${{ steps.dispatch.outputs.run_id }}
+          path: chef-report
+          if-no-files-found: error
+          retention-days: 30
