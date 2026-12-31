@@ -134,6 +134,13 @@ workflow 当前的校验规则。
 | `run_id` | 外部 Chef workflow 的 run id |
 | `run_url` | 外部 Chef workflow 的 run URL |
 
+### 报告归档
+
+Chef run 完成后，workflow 会下载私有仓库 run 中的
+`external-model-report-*` artifact，并重新上传到当前 workflow run，artifact 名称
+为 `chef-model-report-<Chef run_id>`，保留 30 天。即使 Chef 测试失败，只要已经
+生成了报告 artifact，也会尝试归档；当前 job 仍然保持失败状态。
+
 私有仓库的 run 链接只有有权限的组织成员能打开。
 
 ## 版本与安全
