@@ -1,0 +1,198 @@
+name: Chef Model Test
+
+# Reusable workflow for public HYGON-AI repositories. It dispatches the
+# private inference-chef-das workflow, finds the newly created run, waits for
+# it, and reports the result. When called from another repository, the caller
+# passes its own CHEF_DISPATCH_TOKEN. The workflow_dispatch trigger here is for
+# direct testing in this repository and uses an organization/ci-workflows
+# secret of the same name.
+
+on:
+  workflow_call:
+    inputs:
+      source_repo:
+        description: Repository that produced the PR image
+        required: true
+        type: string
+      source_pr:
+        description: Source PR number
+        required: true
+        type: string
+      source_sha:
+        description: Approved source commit SHA
+        required: true
+        type: string
+      image:
+        description: Full Harbor image reference
+        required: true
+        type: string
+      image_id:
+        description: Docker image config ID (sha256:...)
+        required: true
+        type: string
+      hardware:
+        description: Chef hardware target (BW1000, BW1100, or all)
+        required: false
+        default: all
+        type: string
+      models_file:
+        description: Optional path in the caller repo to a JSON array of models
+        required: false
+        default: ''
+        type: string
+      models_ref:
+        description: Full commit SHA of the trusted base commit used to read models_file
+        required: false
+        default: ''
+        type: string
+      models:
+        description: Optional inline JSON array of models (used when models_file is empty)
+        required: false
+        default: ''
+        type: string
+    secrets:
+      CHEF_DISPATCH_TOKEN:
+        description: Token with Actions read/write access to HYGON-AI/inference-chef-das
+        required: true
+    outputs:
+      run_id:
+        description: Chef workflow run ID
+        value: ${{ jobs.model-test.outputs.run_id }}
+      run_url:
+        description: Chef workflow run URL
+        value: ${{ jobs.model-test.outputs.run_url }}
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: Repository that produced the PR image
+        required: true
+        type: string
+        default: HYGON-AI/flash-attention-das
+      source_pr:
+        description: Source PR number
+        required: true
+        type: string
+      source_sha:
+        description: Approved source commit SHA
+        required: true
+        type: string
+      image:
+        description: Full Harbor image reference
+        required: true
+        type: string
+      image_id:
+        description: Docker image config ID (sha256:...)
+        required: true
+        type: string
+      hardware:
+        description: Chef hardware target
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - BW1000
+          - BW1100
+      models_file:
+        description: Optional path in this repository to a JSON array of models
+        required: false
+        type: string
+        default: ''
+      models_ref:
+        description: Full commit SHA of the trusted base commit used to read models_file (defaults to PR base SHA or github.sha)
+        required: false
+        type: string
+        default: ''
+      models:
+        description: Optional inline JSON array of models (used when models_file is empty)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  model-test:
+    name: Chef · SGLang model regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+      run_url: ${{ steps.dispatch.outputs.run_url }}
+    steps:
+      - name: Resolve trusted model configuration ref
+        id: models-ref
+        shell: bash
+        env:
+          MODELS_REF: ${{ inputs.models_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ref="${MODELS_REF:-${PR_BASE_SHA:-${WORKFLOW_SHA}}}"
+          if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::models_ref must be a full 40-character commit SHA" >&2
+            exit 2
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check out caller model configuration
+        if: ${{ inputs.models_file != '' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.models-ref.outputs.ref }}
+          persist-credentials: false
+
+      - name: Check out ci-workflows tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Dispatch Chef and wait for result
+        id: dispatch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CHEF_DISPATCH_TOKEN }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_PR: ${{ inputs.source_pr }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          IMAGE: ${{ inputs.image }}
+          IMAGE_ID: ${{ inputs.image_id }}
+          HARDWARE: ${{ inputs.hardware }}
+          MODELS_FILE: ${{ inputs.models_file }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?}" "${SOURCE_REPO:?}" "${SOURCE_PR:?}" "${SOURCE_SHA:?}"
+          : "${IMAGE:?}" "${IMAGE_ID:?}"
+          [[ "${SOURCE_PR}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid source_pr" >&2; exit 2; }
+          [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source_sha" >&2; exit 2; }
+          [[ "${IMAGE_ID}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid image_id" >&2; exit 2; }
+
+          if [[ -n "${MODELS_FILE}" ]]; then
+            models="$(cat "${MODELS_FILE}")"
+          else
+            models="${MODELS:-}"
+          fi
+          : "${models:?Specify models_file or models JSON}"
+
+          bash .ci-workflows/.github/scripts/run-external-workflow.sh \
+            --repo HYGON-AI/inference-chef-das \
+            --workflow external-model-test.yml \
+            --ref main \
+            --match-title "PR ${SOURCE_PR} .*${SOURCE_SHA}\$" \
+            --summary-label 'Chef 模型测试和报告' \
+            --poll-interval 30 \
+            --timeout-seconds 21000 \
+            --field "image=${IMAGE}" \
+            --field "image_id=${IMAGE_ID}" \
+            --field "source_repo=${SOURCE_REPO}" \
+            --field "source_pr=${SOURCE_PR}" \
+            --field "source_sha=${SOURCE_SHA}" \
+            --field "hardware=${HARDWARE}" \
+            --field "models=${models}"
