@@ -1,0 +1,94 @@
+# HYGON-AI CI Workflows
+
+HYGON-AI 各仓库共享的 GitHub Actions workflow 仓库。
+
+## 现有 workflow
+
+### Quality Gate
+
+`.github/workflows/quality-gate.yml`
+
+PR 代码质量门禁，调用组织统一的 `HYGON-AI/quality-gate/.github/workflows/pr-quality-gate.yml`。
+
+### Chef Model Test
+
+`.github/workflows/chef-model-test.yml`
+
+可复用 workflow（`on: workflow_call`）：镜像发布成功后，触发私有仓库
+`HYGON-AI/inference-chef-das` 的 `external-model-test.yml`，等待 Chef 运行结束，
+并把测试报告链接写入调用方 job 的 step summary。
+
+GitHub 的 workflow dispatch API 不返回 run id，所以 workflow 会在 dispatch 前记录
+目标 workflow 的最新 `databaseId`，dispatch 后通过 `gh run list` 找到新建的 run
+（按 `displayTitle` 中的 PR 号和 source commit 匹配），再轮询该 run 的
+`conclusion`。
+
+## 调用 Chef Model Test
+
+在业务仓库已经完成镜像构建和推送的 workflow 中增加一个 job，固定到
+`ci-workflows` 的完整 commit SHA（不要用 `main`）：
+
+```yaml
+jobs:
+  model-test:
+    uses: HYGON-AI/ci-workflows/.github/workflows/chef-model-test.yml@<完整commit SHA>
+    with:
+      source_repo: ${{ github.repository }}
+      source_pr: ${{ github.event.pull_request.number }}
+      source_sha: ${{ needs.authorize.outputs.source_sha }}
+      image: ${{ needs.publish-image.outputs.image }}
+      image_id: ${{ needs.publish-image.outputs.image_id }}
+      hardware: all
+      models_file: .github/ci/chef-models.json
+    secrets:
+      CHEF_DISPATCH_TOKEN: ${{ secrets.CHEF_DISPATCH_TOKEN }}
+```
+
+调用方 job 需要 `needs` 依赖前面的授权和镜像发布 job，或者把需要的值放在
+`needs.<job>.outputs` 中传入。
+
+### Inputs
+
+| 输入 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `source_repo` | 是 | - | 发起构建的来源仓库，如 `HYGON-AI/flash-attention-das` |
+| `source_pr` | 是 | - | 来源 PR 编号 |
+| `source_sha` | 是 | - | 经审批的源码 commit 完整 SHA |
+| `image` | 是 | - | 已推送到 Harbor 的完整镜像地址 |
+| `image_id` | 是 | - | `docker image inspect --format '{{.Id}}'` 得到的 `sha256:...` |
+| `hardware` | 否 | `all` | 传给 Chef 的硬件范围：`BW1000`、`BW1100` 或 `all` |
+| `models_file` | 否 | 空 | 调用方仓库中的模型配置 JSON 路径，相对于仓库根目录 |
+| `models` | 否 | 空 | 直接传入的模型配置 JSON 数组字符串；`models_file` 非空时优先使用文件 |
+
+`models_file` 从调用方的目标分支提交（`github.sha`）检出，不读取 PR head。
+配置文件应为 JSON 数组，每项包含 `model`、`quantization`，可选 `hardware`、
+`cookbook_id`。参考 `flash-attention-das` 的 `.github/ci/chef-models.json`。
+
+### Secrets
+
+| Secret | 必填 | 说明 |
+| --- | --- | --- |
+| `CHEF_DISPATCH_TOKEN` | 是 | 对私有仓库 `HYGON-AI/inference-chef-das` 有 Actions 读写权限的 fine-grained PAT 或 GitHub App token |
+
+建议配置为组织级 secret，并仅对需要调用 Chef 的仓库开放；不要在公共仓库中保存
+其他私有仓库的 token。token 对应的 actor 还需要与 Chef 仓库的
+`CHEF_EXTERNAL_ACTOR` 变量一致。`source_repo` 和镜像格式还需满足 Chef 外部测试
+workflow 当前的校验规则。
+
+### Outputs
+
+| 输出 | 说明 |
+| --- | --- |
+| `run_id` | 外部 Chef workflow 的 run id |
+| `run_url` | 外部 Chef workflow 的 run URL |
+
+私有仓库的 run 链接只有有权限的组织成员能打开。
+
+## 版本与安全
+
+- 调用方应固定到完整的 commit SHA，避免公共 workflow 变更直接影响所有仓库。
+- 调用方只应在受审批的受信事件中调用（例如 `pull_request_target` 加标签审批后），
+  不要把带有写权限的 secret 传给执行未审批 PR 代码的 job。
+- 公共仓库不保存私有仓库凭据；`CHEF_DISPATCH_TOKEN` 由调用方通过 `secrets` 传入。
+- 新增通用 workflow 时，在本目录追加 `.github/workflows/<name>.yml`，并在本
+  README 增加输入、secret、权限和调用示例。

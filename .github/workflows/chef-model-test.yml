@@ -1,0 +1,167 @@
+name: Chef Model Test
+
+# Reusable workflow for public HYGON-AI repositories. It dispatches the
+# private inference-chef-das workflow, finds the newly created run, waits for
+# it, and reports the result. The caller passes its own CHEF_DISPATCH_TOKEN;
+# this public repository does not store the private-repository credential.
+
+on:
+  workflow_call:
+    inputs:
+      source_repo:
+        description: Repository that produced the PR image
+        required: true
+        type: string
+      source_pr:
+        description: Source PR number
+        required: true
+        type: string
+      source_sha:
+        description: Approved source commit SHA
+        required: true
+        type: string
+      image:
+        description: Full Harbor image reference
+        required: true
+        type: string
+      image_id:
+        description: Docker image config ID (sha256:...)
+        required: true
+        type: string
+      hardware:
+        description: Chef hardware target (BW1000, BW1100, or all)
+        required: false
+        default: all
+        type: string
+      models_file:
+        description: Optional path in the caller repo to a JSON array of models
+        required: false
+        default: ''
+        type: string
+      models:
+        description: Optional inline JSON array of models (used when models_file is empty)
+        required: false
+        default: ''
+        type: string
+    secrets:
+      CHEF_DISPATCH_TOKEN:
+        description: Token with Actions read/write access to HYGON-AI/inference-chef-das
+        required: true
+    outputs:
+      run_id:
+        description: Chef workflow run ID
+        value: ${{ jobs.model-test.outputs.run_id }}
+      run_url:
+        description: Chef workflow run URL
+        value: ${{ jobs.model-test.outputs.run_url }}
+
+permissions:
+  contents: read
+
+jobs:
+  model-test:
+    name: Chef · SGLang model regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+      run_url: ${{ steps.dispatch.outputs.run_url }}
+    steps:
+      - name: Check out caller model configuration
+        if: ${{ inputs.models_file != '' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Dispatch Chef and wait for result
+        id: dispatch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CHEF_DISPATCH_TOKEN }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_PR: ${{ inputs.source_pr }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          IMAGE: ${{ inputs.image }}
+          IMAGE_ID: ${{ inputs.image_id }}
+          HARDWARE: ${{ inputs.hardware }}
+          MODELS_FILE: ${{ inputs.models_file }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?}" "${SOURCE_REPO:?}" "${SOURCE_PR:?}" "${SOURCE_SHA:?}"
+          : "${IMAGE:?}" "${IMAGE_ID:?}"
+          [[ "${SOURCE_PR}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid source_pr" >&2; exit 2; }
+          [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source_sha" >&2; exit 2; }
+          [[ "${IMAGE_ID}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid image_id" >&2; exit 2; }
+
+          if [[ -n "${MODELS_FILE}" ]]; then
+            models="$(cat "${MODELS_FILE}")"
+          else
+            models="${MODELS:-}"
+          fi
+          : "${models:?Specify models_file or models JSON}"
+
+          repo=HYGON-AI/inference-chef-das
+          workflow=external-model-test.yml
+          before_id="$(gh run list -R "${repo}" --workflow "${workflow}" --event workflow_dispatch \
+            --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+          before_id="${before_id:-0}"
+
+          gh workflow run "${workflow}" -R "${repo}" --ref main \
+            -f "image=${IMAGE}" -f "image_id=${IMAGE_ID}" \
+            -f "source_repo=${SOURCE_REPO}" -f "source_pr=${SOURCE_PR}" \
+            -f "source_sha=${SOURCE_SHA}" -f "hardware=${HARDWARE}" \
+            -f "models=${models}"
+
+          deadline=$((SECONDS + 21000))
+          id=""
+          url=""
+          while ((SECONDS < deadline)); do
+            while IFS=$'\t' read -r run_id title run_url; do
+              [[ "${run_id}" =~ ^[0-9]+$ ]] || continue
+              ((run_id > before_id)) || continue
+              if [[ "${title}" == *"PR ${SOURCE_PR} "* && "${title}" == *"${SOURCE_SHA}"* ]]; then
+                id="${run_id}"
+                url="${run_url}"
+                break
+              fi
+            done < <(gh run list -R "${repo}" --workflow "${workflow}" --event workflow_dispatch \
+              --limit 30 --json databaseId,displayTitle,url \
+              --jq '.[] | "\(.databaseId)\t\(.displayTitle)\t\(.url)"')
+            if [[ -n "${id}" ]]; then break; fi
+            sleep 5
+          done
+
+          if [[ -z "${id}" || -z "${url}" ]]; then
+            echo "::error::Could not find the dispatched Chef run for PR ${SOURCE_PR} and source ${SOURCE_SHA}." >&2
+            exit 1
+          fi
+
+          echo "run_id=${id}" >> "${GITHUB_OUTPUT}"
+          echo "run_url=${url}" >> "${GITHUB_OUTPUT}"
+          echo "[Chef 模型测试和报告](${url})" >> "${GITHUB_STEP_SUMMARY}"
+
+          while ((SECONDS < deadline)); do
+            if ! state="$(gh api "repos/${repo}/actions/runs/${id}" --jq '.conclusion // .status')"; then
+              echo "::warning::Failed to query Chef run ${id}; retrying." >&2
+              sleep 30
+              continue
+            fi
+            case "${state}" in
+              success)
+                echo "${url}"
+                exit 0
+                ;;
+              queued|in_progress|waiting|pending|requested)
+                sleep 30
+                ;;
+              *)
+                echo "::error::Chef did not pass (${state}): ${url}" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "::error::Timed out waiting for Chef: ${url}" >&2
+          exit 1
