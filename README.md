@@ -93,7 +93,8 @@ jobs:
 ### 手动触发（测试）
 
 workflow 同时提供 `workflow_dispatch`，合入 `main` 后可在本仓库 Actions 页面点
-**Run workflow**，或用命令行手动测试：
+**Run workflow**。模型清单由各业务仓库自行维护，本仓库不内置默认清单；直接手动
+触发时通过 `models` 传入 JSON 数组，例如从业务仓库读取文件：
 
 ```bash
 gh workflow run chef-model-test.yml -R HYGON-AI/ci-workflows --ref main \
@@ -103,7 +104,7 @@ gh workflow run chef-model-test.yml -R HYGON-AI/ci-workflows --ref main \
   -f image=<完整镜像地址> \
   -f image_id=<sha256:...> \
   -f hardware=all \
-  -f models_file=.github/ci/chef-models.json
+  -f "models=$(cat .github/ci/chef-models.json)"
 ```
 
 直接在本仓库手动触发时，`CHEF_DISPATCH_TOKEN` 需要配置为组织级 secret（选中

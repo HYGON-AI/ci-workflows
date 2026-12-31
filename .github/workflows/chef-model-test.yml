@@ -97,7 +97,7 @@ on:
         description: Optional path in this repository to a JSON array of models
         required: false
         type: string
-        default: .github/ci/chef-models.json
+        default: ''
       models_ref:
         description: Full commit SHA of the trusted base commit used to read models_file (defaults to PR base SHA or github.sha)
         required: false
