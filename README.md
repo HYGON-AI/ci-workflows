@@ -41,9 +41,13 @@ bash .github/scripts/run-external-workflow.sh \
 ```
 
 主要参数：`--repo`、`--workflow`、`--ref`、可重复的 `--field KEY=VALUE`、
-`--match-title`、`--summary-label`、`--poll-interval`、`--timeout-seconds`。
+`--match-title`（必填，应为每次调用唯一的匹配规则）、`--summary-label`、
+`--poll-interval`、`--timeout-seconds`。
 成功时在标准输出打印 run URL；设置 `GITHUB_OUTPUT` 时同时写入 `run_id` 和
 `run_url`。未设置 `GH_TOKEN` 时使用 gh CLI 当前登录状态。
+
+脚本会在 dispatch 后按 `databaseId` 升序检查 `before_id` 之后的新 run，并要求
+匹配 `--match-title` 的候选唯一；如果发现多个候选，会报错退出而不是猜测归属。
 
 ## 调用 Chef Model Test
 
