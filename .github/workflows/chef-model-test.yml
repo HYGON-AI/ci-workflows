@@ -2,8 +2,10 @@ name: Chef Model Test
 
 # Reusable workflow for public HYGON-AI repositories. It dispatches the
 # private inference-chef-das workflow, finds the newly created run, waits for
-# it, and reports the result. The caller passes its own CHEF_DISPATCH_TOKEN;
-# this public repository does not store the private-repository credential.
+# it, and reports the result. When called from another repository, the caller
+# passes its own CHEF_DISPATCH_TOKEN. The workflow_dispatch trigger here is for
+# direct testing in this repository and uses an organization/ci-workflows
+# secret of the same name.
 
 on:
   workflow_call:
@@ -54,6 +56,48 @@ on:
       run_url:
         description: Chef workflow run URL
         value: ${{ jobs.model-test.outputs.run_url }}
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: Repository that produced the PR image
+        required: true
+        type: string
+        default: HYGON-AI/flash-attention-das
+      source_pr:
+        description: Source PR number
+        required: true
+        type: string
+      source_sha:
+        description: Approved source commit SHA
+        required: true
+        type: string
+      image:
+        description: Full Harbor image reference
+        required: true
+        type: string
+      image_id:
+        description: Docker image config ID (sha256:...)
+        required: true
+        type: string
+      hardware:
+        description: Chef hardware target
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - BW1000
+          - BW1100
+      models_file:
+        description: Optional path in this repository to a JSON array of models
+        required: false
+        type: string
+        default: .github/ci/chef-models.json
+      models:
+        description: Optional inline JSON array of models (used when models_file is empty)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read

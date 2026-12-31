@@ -86,6 +86,27 @@ jobs:
 配置文件应为 JSON 数组，每项包含 `model`、`quantization`，可选 `hardware`、
 `cookbook_id`。参考 `flash-attention-das` 的 `.github/ci/chef-models.json`。
 
+### 手动触发（测试）
+
+workflow 同时提供 `workflow_dispatch`，合入 `main` 后可在本仓库 Actions 页面点
+**Run workflow**，或用命令行手动测试：
+
+```bash
+gh workflow run chef-model-test.yml -R HYGON-AI/ci-workflows --ref main \
+  -f source_repo=HYGON-AI/flash-attention-das \
+  -f source_pr=<PR号> \
+  -f source_sha=<完整40位commit SHA> \
+  -f image=<完整镜像地址> \
+  -f image_id=<sha256:...> \
+  -f hardware=all \
+  -f models_file=.github/ci/chef-models.json
+```
+
+直接在本仓库手动触发时，`CHEF_DISPATCH_TOKEN` 需要配置为组织级 secret（选中
+`ci-workflows`）或本仓库的 repository secret；若在其他仓库通过 `workflow_call`
+调用，仍由调用方通过 `secrets` 传入。真实测试需要传入已经推送到 Harbor、且满足
+Chef 外部测试校验规则的镜像和 image id，否则会在 Chef 的 prepare 阶段失败。
+
 ### Secrets
 
 | Secret | 必填 | 说明 |
