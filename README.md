@@ -18,10 +18,32 @@ PR 代码质量门禁，调用组织统一的 `HYGON-AI/quality-gate/.github/wor
 `HYGON-AI/inference-chef-das` 的 `external-model-test.yml`，等待 Chef 运行结束，
 并把测试报告链接写入调用方 job 的 step summary。
 
-GitHub 的 workflow dispatch API 不返回 run id，所以 workflow 会在 dispatch 前记录
-目标 workflow 的最新 `databaseId`，dispatch 后通过 `gh run list` 找到新建的 run
-（按 `displayTitle` 中的 PR 号和 source commit 匹配），再轮询该 run 的
-`conclusion`。
+触发和等待逻辑在通用脚本 `.github/scripts/run-external-workflow.sh` 中，workflow
+使用 `job.workflow_sha` 检出与自身同版本的脚本。
+
+## 通用脚本
+
+`.github/scripts/run-external-workflow.sh`
+
+触发任意仓库的 `workflow_dispatch` workflow 并等待结束。GitHub 的 dispatch API
+不返回 run id，所以脚本会在 dispatch 前记录目标 workflow 的最新
+`databaseId`，dispatch 后用 `gh run list` 找到新建的 run（可用
+`--match-title` 按 `displayTitle` 匹配），再轮询该 run 的 `conclusion`。
+
+```bash
+bash .github/scripts/run-external-workflow.sh \
+  --repo OWNER/REPO \
+  --workflow workflow.yml \
+  --ref main \
+  --match-title 'PR 123 .*<source-sha>$' \
+  --summary-label '模型测试和报告' \
+  --field key=value
+```
+
+主要参数：`--repo`、`--workflow`、`--ref`、可重复的 `--field KEY=VALUE`、
+`--match-title`、`--summary-label`、`--poll-interval`、`--timeout-seconds`。
+成功时在标准输出打印 run URL；设置 `GITHUB_OUTPUT` 时同时写入 `run_id` 和
+`run_url`。未设置 `GH_TOKEN` 时使用 gh CLI 当前登录状态。
 
 ## 调用 Chef Model Test
 
